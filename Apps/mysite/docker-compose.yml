@@ -1,0 +1,48 @@
+name: team1-site
+
+services:
+  team1-site:
+    image: nginx:1.31.8-alpine
+    container_name: team1-site
+    restart: unless-stopped
+    expose:
+      - 80
+    networks:
+      - pcs
+    configs:
+      - source: team1-site-html
+        target: /usr/share/nginx/html/index.html
+    cpu_shares: 50
+
+# 어제 만든 HTML을 그대로 붙여넣기
+configs:
+  team1-site-html:
+    content: |
+      <!DOCTYPE html>
+      <html>
+      <head><meta charset="UTF-8">
+      <title>우리팀 페이지</title></head>
+      <body><h1>Hello from Team 1!</h1></body>
+      </html>
+
+networks:
+  pcs:
+    name: ${APP_NET:-pcs}
+    external: true
+
+x-compose-app:
+  schema_version: 2
+  # 아까 직접 한 Caddyfile + DNS 설정이 이 한 줄
+  routes:
+    - { service: team1-site, name: team1-site, upstream-port: 80 }
+  title:
+    en_us: Team1 Site
+  tagline:
+    en_us: Our first deployed page
+  description:
+    en_us: Static page built in the Docker workshop.
+  developer: Team1
+  category: WEB
+  icon: https://cdn.jsdelivr.net/gh/Yundera/AppStore@main/Apps/Nginx/icon.png
+  architectures:
+    - amd64
