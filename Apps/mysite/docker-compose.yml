@@ -44,5 +44,28 @@ x-compose-app:
   developer: Team1
   category: WEB
   icon: https://cdn.jsdelivr.net/gh/Yundera/AppStore@main/Apps/Nginx/icon.png
+  screenshots:
+    - https://cdn.jsdelivr.net/gh/Yundera/AppStore@main/Apps/Nginx/screenshot-1.png
   architectures:
     - amd64
+    - arm64
+
+# 옛 Maison/CasaOS용: 위 x-compose-app과 같은 값
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: team1-site
+  webui_port: 80
+  category: WEB
+  developer: Team1
+  icon: https://cdn.jsdelivr.net/gh/Yundera/AppStore@main/Apps/Nginx/icon.png
+  screenshot_link:
+    - https://cdn.jsdelivr.net/gh/Yundera/AppStore@main/Apps/Nginx/screenshot-1.png
+  title:
+    en_us: Team1 Site
+  tagline:
+    en_us: Our first deployed page
+  description:
+    en_us: Static page built in the Docker workshop.
+  index: /
