@@ -40,6 +40,31 @@ runs. The router's `location /l10n/` still proxies to the gate; it only replaces
 with an internal redirect to `/l10n/en.json` (not recursive: a second 404 is returned as is). The
 browser then gets the English strings at once, as it would have after the fallback.
 
+## Websocket `Origin` normalised by the router, after its own same-origin check
+
+A sheet edits through a websocket at `/_ws/<room>`. EtherCalc's worker accepts the handshake only
+when `Origin` equals `ETHERCALC_ORIGIN`, or, unset, the origin of the request URL as it sees it.
+TLS ends at the platform's proxy and the gate forwards `Host` lowercased and port-stripped, so the
+worker sees `http://<host>` while the browser sends `https://<host>`: every handshake got 403.
+`ETHERCALC_ORIGIN` holds one origin only, and the app is served at several addresses (the
+primary one, the dash form, sslip/IP forms), so it stays unset.
+
+Instead `ethercalc-router` has a `location /_ws/` that does the check itself and then states the
+origin the worker expects:
+
+- a `map` sets `$ws_same_origin` to 1 only when the browser's `Origin` equals this request's own
+  public origin (`X-Forwarded-Proto` from the platform's proxy, plus the `Host` the browser
+  sent); anything else, a missing `Origin` included, is answered 403 by the router;
+- only then is `Origin` replaced by `http://$host` (lowercased, port-stripped: what the gate
+  passes on as `Host`), so the worker's own comparison holds on every address.
+
+This keeps the protection the worker's check exists for: a page on another site cannot open a
+sheet's websocket with the user's gate cookie, because its `Origin` is not the address it
+connects to and the router refuses it before the rewrite. The rewrite only turns an origin
+already proven to be this address's own into the form the worker compares against. The gate does
+not read `Origin`, and the location repeats every server-level `proxy_set_header` (a
+`proxy_set_header` in a location drops the inherited ones).
+
 ## Root container start, unprivileged server
 
 `ethercalc-backend` has no `user:`. The image deliberately has no `USER` directive: its entrypoint
