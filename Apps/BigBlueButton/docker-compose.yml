@@ -103,7 +103,10 @@ services:
     image: alangecker/bbb-docker-web:v4.0.3
     container_name: bigbluebutton-web
     restart: unless-stopped
-    cpu_shares: 70
+    # Highest weight in the stack: a joining client asks bbb-web for its STUN/TURN
+    # list with a 5 s timeout while every other service is busy starting the
+    # meeting, so on a box short of CPU it must not wait behind them.
+    cpu_shares: 90
     logging: *logging
     deploy:
       resources:
