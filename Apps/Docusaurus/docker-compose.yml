@@ -47,7 +47,9 @@ services:
     working_dir: /output
     environment:
       HOME: /tmp
-      NODE_OPTIONS: --max-old-space-size=1536
+      # 3 locales build in one process and heap grows per locale; 1536 ran out on
+      # the third (ko) once the docs passed ~70 pages.
+      NODE_OPTIONS: --max-old-space-size=3072
     volumes:
       - ${DATA_ROOT:-/DATA}/AppData/$AppID/src/:/output
       - ${DATA_ROOT:-/DATA}/AppData/$AppID/build/:/build-output
@@ -63,7 +65,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 2G
+          memory: 4G
 
 # Replaces the image's default.conf: its server block sets its own error_page, which
 # hides any http-level one, so the themed 404 needs a server block of our own.
