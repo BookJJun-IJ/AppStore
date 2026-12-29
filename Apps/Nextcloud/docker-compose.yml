@@ -2,15 +2,19 @@ name: nextcloud
 
 services:
   nextcloud:
-    image: nextcloud:33.0.10
+    image: nextcloud:33.0.12
     container_name: nextcloud
     restart: unless-stopped
     user: $PUID:$PGID
     cpu_shares: 70
+    # Sized for a team of ~10: up to 150 Apache workers (apache-conf/mpm_prefork.conf,
+    # written by `x-compose-app.files`) at ~20-40 MB each, plus headroom for heavy
+    # requests (previews, zip downloads) that can each reach PHP's 512M memory_limit.
+    # A ceiling, not a reservation: an idle instance stays at a few hundred MB.
     deploy:
       resources:
         limits:
-          memory: 1G
+          memory: 6G
     depends_on:
       db:
         condition: service_healthy
@@ -61,6 +65,10 @@ services:
       - ${DATA_ROOT:-/DATA}/AppData/nextcloud/config/:/var/www/html/config/
       # Stores manually installed apps that aren't part of the base image, Preserves custom apps during updates
       - ${DATA_ROOT:-/DATA}/AppData/nextcloud/apps/:/var/www/html/apps/
+      # Apache worker pool, written by `x-compose-app.files`. Pinned so a box can't
+      # drift below it: Talk long-polls each hold a worker for 30 s, so the pool is
+      # what runs out first when a team is online.
+      - ${DATA_ROOT:-/DATA}/AppData/nextcloud/apache-conf/mpm_prefork.conf:/etc/apache2/mods-available/mpm_prefork.conf:ro
     networks:
       - nextcloud-network
       - pcs
@@ -72,7 +80,7 @@ services:
       start_period: 180s
 
   db:
-    image: mariadb:12.3.3
+    image: mariadb:12.3.4
     container_name: nextcloud_db
     user: $PUID:$PGID
     cpu_shares: 70
@@ -80,8 +88,11 @@ services:
       resources:
         limits:
           memory: 1G
+    # Buffer pool holds a team-sized database (~0.5 GB) entirely in memory;
+    # max_connections stays above the 150 Apache workers plus cron.
     command: >
-      --innodb-buffer-pool-size=256M
+      --innodb-buffer-pool-size=512M
+      --max-connections=200
       --transaction-isolation=READ-COMMITTED
       --binlog-format=ROW
       --innodb-file-per-table=1
@@ -110,7 +121,7 @@ services:
       start_period: 60s
 
   redis:
-    image: redis:8.10.3-alpine3.23
+    image: redis:8.12.2-alpine3.23
     container_name: nextcloud_redis
     cpu_shares: 70
     deploy:
@@ -141,7 +152,7 @@ services:
       start_period: 10s
 
   cron:
-    image: nextcloud:33.0.10
+    image: nextcloud:33.0.12
     container_name: nextcloud_cron
     restart: unless-stopped
     cpu_shares: 30
@@ -250,6 +261,52 @@ services:
       timeout: 30s
       retries: 3
     networks:
+      - pcs
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+  # Nextcloud Office: Collabora Online (CODE), the editor behind the richdocuments
+  # app, so several people edit the same document, spreadsheet or presentation at
+  # once. Browsers load the editor from its own route (nextcloud-office → 9980);
+  # Nextcloud reaches it at http://nextcloud-office:9980 for discovery, and the
+  # office-backend step wires the two together. Stateless: documents stay in
+  # Nextcloud, and the editor only holds open copies in its container layer.
+  # No cap_add: the image's coolforkit-caps uses CHOWN, FOWNER and SYS_CHROOT,
+  # which Docker grants by default, to jail each document (copied jails, as the
+  # mount namespaces it tries first need SYS_ADMIN).
+  office:
+    image: collabora/code:26.04.7.1.1
+    container_name: nextcloud-office
+    restart: unless-stopped
+    cpu_shares: 70
+    # Collabora sizes ~50 MB per active editor; a team of ~10 with a few documents
+    # open stays well under this, and idle documents are unloaded at 80% of it.
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+    expose:
+      - 9980
+    environment:
+      - TZ=$TZ
+      # WOPI hosts allowed to open documents here: every address Nextcloud is
+      # served at, since the callback URL is the one the browser used.
+      - aliasgroup1=${APP_URLS:-https://nextcloud-${APP_DOMAIN},https://nextcloud-${APP_PUBLIC_IP_DASH}.sslip.io}
+      # The public host the editor URLs in /hosting/discovery are built on.
+      - server_name=${ROUTE_NEXTCLOUD_OFFICE_HOST:-nextcloud-office-${APP_DOMAIN}}
+      # TLS ends at the platform's proxy. mount_jail_tree=false skips the bind
+      # mount it cannot do without SYS_ADMIN. No admin console on the public host
+      # (nothing to sign in with), no welcome screen, update check or audit banner:
+      # updates come with the store's image tag. Documents open only with a WOPI
+      # token from a host in aliasgroup1, so the route serves no one else.
+      - extra_params=--o:ssl.enable=false --o:ssl.termination=true --o:mount_jail_tree=false --o:admin_console.enable=false --o:welcome.enable=false --o:fetch_update_check=0 --o:allow_update_popup=false --o:logging.disable_server_audit=true
+      - DONT_GEN_SSL_CERT=1
+    # Health: the image's own HEALTHCHECK (coolwsd --probe); the image has no shell.
+    networks:
+      - nextcloud-network
       - pcs
     logging:
       driver: "json-file"
@@ -569,6 +626,8 @@ x-casaos:
         To change it, use the app's settings in Maison (Security tab), so the Credentials dialog stays correct.
 
         **Talk video calls** come with a High-Performance Backend already connected, so group calls stay smooth beyond a handful of people. Calls need TCP and UDP port **3478** reachable on the server's public IP.
+
+        **Nextcloud Office** is ready too: open or create a document, spreadsheet or presentation from Files, and everyone you share it with can edit it with you at the same time.
       ko_kr: |
         **로그인**
 
@@ -579,6 +638,8 @@ x-casaos:
         변경하려면 Maison의 앱 설정(보안 탭)을 사용하세요. 그래야 자격 증명 창이 정확하게 유지됩니다.
 
         **Talk 화상통화**에는 고성능 백엔드가 이미 연결되어 있어, 여러 명이 참여하는 그룹 통화도 원활합니다. 통화를 하려면 서버 공인 IP의 TCP/UDP **3478** 포트가 열려 있어야 합니다.
+
+        **Nextcloud Office**도 바로 쓸 수 있습니다. 파일에서 문서·스프레드시트·프레젠테이션을 열거나 새로 만들면, 공유한 사람들과 동시에 함께 편집할 수 있습니다.
       zh_cn: |
         **登录**
 
@@ -589,6 +650,8 @@ x-casaos:
         如需修改，请在 Maison 的应用设置（安全选项卡）中进行，以便凭据对话框保持正确。
 
         **Talk 视频通话**已连接高性能后端，多人群组通话也能保持流畅。通话需要服务器公网 IP 的 TCP/UDP **3478** 端口可访问。
+
+        **Nextcloud Office** 也已就绪：在文件中打开或新建文档、电子表格或演示文稿，与您共享的所有人都可以同时一起编辑。
       fr_fr: |
         **Connexion**
 
@@ -599,6 +662,8 @@ x-casaos:
         Pour le changer, passez par les réglages de l'application dans Maison (onglet Sécurité), afin que la fenêtre Identifiants reste juste.
 
         **Les appels vidéo Talk** sont déjà reliés à un backend haute performance, pour des appels de groupe fluides au-delà de quelques participants. Les appels nécessitent que les ports TCP et UDP **3478** soient joignables sur l'IP publique du serveur.
+
+        **Nextcloud Office** est prêt aussi : ouvrez ou créez un document, un tableur ou une présentation depuis Fichiers, et toutes les personnes avec qui vous le partagez peuvent le modifier avec vous en même temps.
       es_es: |
         **Inicio de sesión**
 
@@ -610,9 +675,11 @@ x-casaos:
 
         **Las videollamadas de Talk** ya están conectadas a un backend de alto rendimiento, para llamadas grupales fluidas más allá de unas pocas personas. Las llamadas necesitan los puertos TCP y UDP **3478** accesibles en la IP pública del servidor.
 
+        **Nextcloud Office** también está listo: abre o crea un documento, una hoja de cálculo o una presentación desde Archivos, y todas las personas con quienes lo compartas pueden editarlo contigo al mismo tiempo.
+
 x-compose-app:
   schema_version: 2
-  version: "33.0.10"
+  version: "33.0.12"
   # How the app is reached, stated without a domain or a proxy: the box's routing
   # setting decides. The first route is the web UI; each name is the host the app
   # reads back as APP_* (the first) or ROUTE_<NAME>_* (the others).
@@ -621,6 +688,9 @@ x-compose-app:
     # Talk's signaling server (HPB) on its own host; the talk-backend step registers
     # it in Nextcloud as ROUTE_NEXTCLOUD_SIGNALING_URL.
     - { service: talk, name: nextcloud-signaling, upstream-port: 8081 }
+    # Nextcloud Office's editor (Collabora) on its own host, which browsers load in a
+    # frame; the office-backend step registers it with richdocuments.
+    - { service: office, name: nextcloud-office, upstream-port: 9980 }
   # The store card and the tile. Maison reads x-compose-app only: x-casaos is
   # kept for CasaOS and for Maison builds that predate this, and must match.
   title:
@@ -653,10 +723,10 @@ x-compose-app:
     - screenshot-2.png
     - screenshot-3.png
   architectures: [amd64, arm64]
-  # Sum of the service limits (~3.75G with the Talk backend) plus room for the OS
-  # and other apps.
+  # The service limits sum to ~8.75G, but they are ceilings sized for a team of ~10
+  # at peak; a small team runs in 2-3G. Recommend enough for real team use.
   resources:
-    recommended: { memory: 5G }
+    recommended: { memory: 6G }
   # Talk's TURN relay (3478 tcp/udp) must be dialled from the internet: hidden on a
   # box behind NAT or the tunnel.
   requires: [public-ip]
@@ -671,6 +741,8 @@ x-compose-app:
       To change it, use the app's settings in Maison (Security tab), so the Credentials dialog stays correct.
 
       **Talk video calls** come with a High-Performance Backend already connected, so group calls stay smooth beyond a handful of people. Calls need TCP and UDP port **3478** reachable on the server's public IP.
+
+      **Nextcloud Office** is ready too: open or create a document, spreadsheet or presentation from Files, and everyone you share it with can edit it with you at the same time.
     ko_kr: |
       **로그인**
 
@@ -681,6 +753,8 @@ x-compose-app:
       변경하려면 Maison의 앱 설정(보안 탭)을 사용하세요. 그래야 자격 증명 창이 정확하게 유지됩니다.
 
       **Talk 화상통화**에는 고성능 백엔드가 이미 연결되어 있어, 여러 명이 참여하는 그룹 통화도 원활합니다. 통화를 하려면 서버 공인 IP의 TCP/UDP **3478** 포트가 열려 있어야 합니다.
+
+      **Nextcloud Office**도 바로 쓸 수 있습니다. 파일에서 문서·스프레드시트·프레젠테이션을 열거나 새로 만들면, 공유한 사람들과 동시에 함께 편집할 수 있습니다.
     zh_cn: |
       **登录**
 
@@ -691,6 +765,8 @@ x-compose-app:
       如需修改，请在 Maison 的应用设置（安全选项卡）中进行，以便凭据对话框保持正确。
 
       **Talk 视频通话**已连接高性能后端，多人群组通话也能保持流畅。通话需要服务器公网 IP 的 TCP/UDP **3478** 端口可访问。
+
+      **Nextcloud Office** 也已就绪：在文件中打开或新建文档、电子表格或演示文稿，与您共享的所有人都可以同时一起编辑。
     fr_fr: |
       **Connexion**
 
@@ -701,6 +777,8 @@ x-compose-app:
       Pour le changer, passez par les réglages de l'application dans Maison (onglet Sécurité), afin que la fenêtre Identifiants reste juste.
 
       **Les appels vidéo Talk** sont déjà reliés à un backend haute performance, pour des appels de groupe fluides au-delà de quelques participants. Les appels nécessitent que les ports TCP et UDP **3478** soient joignables sur l'IP publique du serveur.
+
+      **Nextcloud Office** est prêt aussi : ouvrez ou créez un document, un tableur ou une présentation depuis Fichiers, et toutes les personnes avec qui vous le partagez peuvent le modifier avec vous en même temps.
     es_es: |
       **Inicio de sesión**
 
@@ -711,6 +789,8 @@ x-compose-app:
       Para cambiarla, usa los ajustes de la app en Maison (pestaña Seguridad), así el diálogo de credenciales sigue siendo correcto.
 
       **Las videollamadas de Talk** ya están conectadas a un backend de alto rendimiento, para llamadas grupales fluidas más allá de unas pocas personas. Las llamadas necesitan los puertos TCP y UDP **3478** accesibles en la IP pública del servidor.
+
+      **Nextcloud Office** también está listo: abre o crea un documento, una hoja de cálculo o una presentación desde Archivos, y todas las personas con quienes lo compartas pueden editarlo contigo al mismo tiempo.
   # Seeded: an installed Nextcloud was initialised (admin account, MariaDB,
   # Redis config written into config.php) with the box-wide password and keeps
   # it; a fresh install gets its own values.
@@ -738,6 +818,22 @@ x-compose-app:
           # No -u: the service already runs as $PUID:$PGID, the owner of config.php.
           OC_PASS="$NEXTCLOUD_ADMIN_PASSWORD" compose exec -e OC_PASS nextcloud \
             php occ user:resetpassword --password-from-env admin
+  # Apache prefork pool, bind-mounted over the image's mpm_prefork.conf. Rewritten on
+  # every up so an older hand-tuned file (some boxes had 32 workers) is brought back
+  # to the store's sizing. MaxConnectionsPerChild recycles workers to cap PHP leaks.
+  files:
+    - path: /DATA/AppData/nextcloud/apache-conf/mpm_prefork.conf
+      ensure: always
+      mode: "0644"
+      content: |
+        <IfModule mpm_prefork_module>
+            StartServers             8
+            MinSpareServers          8
+            MaxSpareServers         24
+            ServerLimit            150
+            MaxRequestWorkers      150
+            MaxConnectionsPerChild 1000
+        </IfModule>
   # Directories Maison creates and chowns to $PUID:$PGID before every `up`.
   # Generated by scripts/gen-folders.py from the trailing-slash bind mounts
   # in `volumes:` above — re-run it instead of editing this block by hand.
@@ -842,6 +938,32 @@ x-compose-app:
           php occ talk:stun:delete "$TURN_HOST" >/dev/null 2>&1 || true
           php occ talk:stun:add "$TURN_HOST"
           echo "Talk High-Performance Backend configured"
+        '
+    # Nextcloud Office (richdocuments) wired to the office service, re-applied on every
+    # start. Server-side discovery goes to the internal address; richdocuments then
+    # takes the public editor URL from discovery (server_name on the office service).
+    # No callback URL: Collabora calls back at the address the browser used, which
+    # aliasgroup1 allows. activate-config exits 1 until Collabora answers, so retry.
+    - name: office-backend
+      at: started
+      run: always
+      script: |
+        status=$(compose exec nextcloud php occ status 2>/dev/null || true)
+        case "$status" in
+          *"installed: true"*) ;;
+          *) echo "Nextcloud is not installed yet; Nextcloud Office not configured" >&2; exit 1 ;;
+        esac
+        compose exec nextcloud bash -c '
+          php occ app:install richdocuments >/dev/null 2>&1 || php occ app:enable richdocuments
+          for i in $(seq 1 36); do
+            if php occ richdocuments:activate-config --wopi-url=http://nextcloud-office:9980 >/dev/null 2>&1; then
+              echo "Nextcloud Office configured ($(php occ config:app:get richdocuments public_wopi_url))"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Collabora did not answer at http://nextcloud-office:9980 within 180 s" >&2
+          exit 1
         '
     # Every address the app is reached at, re-applied on every start so a domain the
     # box gains later is trusted too (NEXTCLOUD_TRUSTED_DOMAINS only acts at install).
