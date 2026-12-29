@@ -270,8 +270,8 @@ services:
 
   # Nextcloud Office: Collabora Online (CODE), the editor behind the richdocuments
   # app, so several people edit the same document, spreadsheet or presentation at
-  # once. Browsers load the editor from its own route (nextcloud-office → 9980);
-  # Nextcloud reaches it at http://nextcloud-office:9980 for discovery, and the
+  # once. Browsers load the editor from its own route (nextcloudoffice → 9980);
+  # Nextcloud reaches it at http://nextcloudoffice:9980 for discovery, and the
   # office-backend step wires the two together. Stateless: documents stay in
   # Nextcloud, and the editor only holds open copies in its container layer.
   # No cap_add: the image's coolforkit-caps uses CHOWN, FOWNER and SYS_CHROOT,
@@ -279,7 +279,7 @@ services:
   # mount namespaces it tries first need SYS_ADMIN).
   office:
     image: collabora/code:26.04.7.1.1
-    container_name: nextcloud-office
+    container_name: nextcloudoffice
     restart: unless-stopped
     cpu_shares: 70
     # Collabora sizes ~50 MB per active editor; a team of ~10 with a few documents
@@ -296,7 +296,7 @@ services:
       # served at, since the callback URL is the one the browser used.
       - aliasgroup1=${APP_URLS:-https://nextcloud-${APP_DOMAIN},https://nextcloud-${APP_PUBLIC_IP_DASH}.sslip.io}
       # The public host the editor URLs in /hosting/discovery are built on.
-      - server_name=${ROUTE_NEXTCLOUD_OFFICE_HOST:-nextcloud-office-${APP_DOMAIN}}
+      - server_name=${ROUTE_NEXTCLOUDOFFICE_HOST:-nextcloudoffice-${APP_DOMAIN}}
       # TLS ends at the platform's proxy. mount_jail_tree=false skips the bind
       # mount it cannot do without SYS_ADMIN. No admin console on the public host
       # (nothing to sign in with), no welcome screen, update check or audit banner:
@@ -690,7 +690,7 @@ x-compose-app:
     - { service: talk, name: nextcloud-signaling, upstream-port: 8081 }
     # Nextcloud Office's editor (Collabora) on its own host, which browsers load in a
     # frame; the office-backend step registers it with richdocuments.
-    - { service: office, name: nextcloud-office, upstream-port: 9980 }
+    - { service: office, name: nextcloudoffice, upstream-port: 9980 }
   # The store card and the tile. Maison reads x-compose-app only: x-casaos is
   # kept for CasaOS and for Maison builds that predate this, and must match.
   title:
@@ -956,13 +956,13 @@ x-compose-app:
         compose exec nextcloud bash -c '
           php occ app:install richdocuments >/dev/null 2>&1 || php occ app:enable richdocuments
           for i in $(seq 1 36); do
-            if php occ richdocuments:activate-config --wopi-url=http://nextcloud-office:9980 >/dev/null 2>&1; then
+            if php occ richdocuments:activate-config --wopi-url=http://nextcloudoffice:9980 >/dev/null 2>&1; then
               echo "Nextcloud Office configured ($(php occ config:app:get richdocuments public_wopi_url))"
               exit 0
             fi
             sleep 5
           done
-          echo "Collabora did not answer at http://nextcloud-office:9980 within 180 s" >&2
+          echo "Collabora did not answer at http://nextcloudoffice:9980 within 180 s" >&2
           exit 1
         '
     # Every address the app is reached at, re-applied on every start so a domain the
